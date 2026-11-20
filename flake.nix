@@ -15,7 +15,10 @@
       url = "github:lenianiva/lean4-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    lean-prism.url = "git+https://codeberg.org/wvhulle/lean-prism?ref=main";
+    lean-prism = {
+      url = "git+https://codeberg.org/wvhulle/lean-prism?ref=main";
+      inputs.lean4-nix.follows = "lean4-nix";
+    };
   };
 
   outputs =
