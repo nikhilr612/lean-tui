@@ -10,28 +10,26 @@ For the **Neovim users**, yes there existed an info view [Lean plugin for Neovim
 
 ## How Does It Work?
 
-This is mainly a front for [**lean-prism**](https://codeberg.org/wvhulle/lean-prism), a custom LSP server that adds an RPC method on top of the built-in LSP-compliant RPC methods provided by Lean's LSP. The additional RPC methods uses Lean's internal APIs to extract detailed proof information (tactic applications, goal transformations, go-to locations) that isn't available through standard LSP.
+This is mainly a front for [**lean-prism**](https://codeberg.org/wvhulle/lean-prism). `lean-prism serve` runs `lake serve` with a Lean-Prism server plugin built for the project's Lean version. The plugin chains onto the hover, document highlight, completion and goal requests of Lean's language server and uses Lean's internal APIs to extract proof information (tactic applications, goal transformations, go-to locations) that isn't available through standard LSP. Every file worker serves the graph under the cursor over TCP on its own port in 9742–9842; lean-tui scans the first ports of that range.
 
 The name `lean-prism` comes from showing proof state through different "prisms" or perspectives - the various graph and visualization modes that let you examine your proofs from different angles.
 
 ```mermaid
 flowchart
 
-subgraph lean-prism-process["Lean RPC Server Process"]
-    subgraph lean-worker[Lean RPC Worker]
-        lean-runtime((Lean Runtime))
-        original-lean-lsp[Official Lean.Server]
-        custom-rpc-server[RPC Server with Extension]
-        rpc-method[LeanPrism RPC Method]
+subgraph lean-prism-process["Process: lean-prism serve"]
+    lake-serve[lake serve]
 
-        rpc-method <-->|Lean| custom-rpc-server
-        lean-runtime <-->|Lean| rpc-method
-        original-lean-lsp --> lean-runtime
-        custom-rpc-server <-->|Lean| original-lean-lsp
+    subgraph lean-worker[Lean file worker]
+        original-lean-lsp[Official Lean.Server]
+        plugin[Lean-Prism server plugin]
+        tcp-server[TCP server]
+
+        original-lean-lsp -->|chained requests| plugin
+        plugin -->|graph under cursor| tcp-server
     end
 
-    lake-serve[lake serve]
-    lake-serve -->|JSON-RPC| custom-rpc-server
+    lake-serve -->|JSON-RPC| original-lean-lsp
 end
 
 subgraph TUI["Process: lean-tui view"]
@@ -44,34 +42,97 @@ subgraph TUI["Process: lean-tui view"]
 end
 
 subgraph Editor
-    editor-ui{NeoVim / Helix / Zed}
+    editor-ui{Helix / Neovim / Zed / Emacs}
     editor-lsp-client[Builtin LSP Client]
     editor-ui <--> editor-lsp-client
 end
 
-TUI <-->|"TCP:9742 JSON"| lean-prism-process
+tcp-client <-->|"TCP 9742–9842, JSON"| tcp-server
 editor-lsp-client -->|LSP/JSON| lake-serve
 ```
 
 ## Debugging
 
-If you see errors in the editor like "incompatible headers", you can try
-
-1. Close both the TUI view and the LSP client and restart.
-2. Rebuilding `lean-prism`
-
-If that does not help, follow along with the logs while reproducing the bug (and paste the output in a bug report):
-
-```bash
-tail -f ~/.cache/lean-tui.log # TUI front-end (for debugging the Ratatui-side)
-```
-
-Some editors also have debug logs for the LSP client. For Helix:
-
-```bash
-tail -f ~/.cache/helix/helix.log
-```
+See [troubleshooting](docs/setup.md#troubleshooting). When reporting a bug, run `lean-tui --verbose` and attach `~/.cache/lean-tui.log` (and your editor's LSP log, for Helix `~/.cache/helix/helix.log`).
 
 ## Development
 
-Don't forget to update the commit hash in `build.rs` when the JSON schema changes upstream.
+The protocol types are generated from `protocol-schema.json` in lean-prism. `build.rs` reads the file named by `LEAN_DAG_SCHEMA`, which `nix build` and `nix develop` set from the `lean-prism` flake input (lean-prism's `main`). That input is the only pin. To pick up a protocol change:
+
+```bash
+nix flake update lean-prism
+```
+
+A `cargo` build outside the devshell needs `LEAN_DAG_SCHEMA` pointing at a checkout of lean-prism's `protocol-schema.json`.
+
+The flake is split by concern: `nix/` builds, checks and releases the Rust crate, and `demos/` holds everything that needs Lean.
+
+Repository tasks are Rust subcommands of the `xtask` crate, run with `cargo xtask <task>` (`cargo xtask --help` lists them). Nix wraps each one with its runtime tools in `nix/xtask-tool.nix`. CI tasks are Nushell scripts in `ci/`, exposed as flake apps in `nix/ci-tasks.nix`, so every workflow command is a plain `nix run .#<task>`.
+
+`docs/keybindings.md` is generated from `src/keybindings.rs`. After changing a keybinding, run `cargo xtask keybinding-docs`; the `keybinding-docs` flake check fails when the file is out of date.
+
+### Releases
+
+Releases are automated with [release-plz](https://release-plz.dev/) on Woodpecker, so write [conventional commits](https://www.conventionalcommits.org/) (pull requests are checked with `convco`).
+
+- `.woodpecker/checks.yaml` builds the Rust dependencies in a step of their own, then builds the crate, runs the tests, runs the pre-commit hooks from `.pre-commit-config.yaml` (`nix run .#run-pre-commit-hooks`) and checks that `docs/keybindings.md` is up to date. It never needs Lean.
+- `.woodpecker/publish-release-and-update-pr.yaml` runs on every push to `main`: it publishes a bumped version to crates.io, tags it and creates the Codeberg release, then opens or updates a release pull request with the next version and changelog. Merging that pull request triggers the next release. `feat`, `fix` and `perf` commits trigger a release; other types only appear in the changelog.
+- `.woodpecker/release-binaries.yaml` builds static musl binaries (`nix build .#dist`) and attaches them to each Codeberg release.
+- `.woodpecker/dependency-update-pr.yaml` runs from the `weekly-dependency-update` cron. It updates `Cargo.lock` and `flake.lock`, including `lean-prism`, and opens or updates one pull request from `bot/dependency-updates`. The checks on that pull request are the trial build, and commits pushed to the branch by hand stop further automatic updates until it is merged.
+
+Automated pushes, tags and pull requests use the `wvhulle-bot` account. The Woodpecker repository needs the secrets `bot_token` (an access token of `wvhulle-bot`, which has write access), `cargo_registry_token` (crates.io publish token for `lean-tui`) and `cachix_auth_token` (push access to `wvhulle.cachix.org`).
+
+### Demos
+
+Every folder in `demos/` is one demo: a Lean sample, the VHS tapes that record it and the replay fixture used by the snapshot tests. The recorded WebP animations are not part of `main`: they live as the single commit of the orphan `recordings` branch, so the history of `main` stays free of media, and the README and docs embed them from `https://codeberg.org/wvhulle/lean-tui/media/branch/recordings/<demo>/<scene>.webp`.
+
+```
+demos/
+  default.nix  lakefile.toml  lean-toolchain  .helix/   Lake project and Nix recording setup
+  common.tape  open.tape  tmux.conf                     shared by every tape
+  prime/    Prime.lean    workflow.tape  compact_tree.tape  semantic_tableau.tape  replay.jsonl
+  swap/     Swap.lean     compact.tape      replay.jsonl
+  sorting/  Sorting.lean  data_flow.tape    replay.jsonl
+  monadic/  Monadic.lean  effect_flow.tape  replay.jsonl
+  lean-dev/                                             co-development project, see below
+```
+
+The samples are taken from the official Lean documentation (the [Lean homepage](https://lean-lang.org/), [Theorem Proving in Lean 4](https://lean-lang.org/theorem_proving_in_lean4/) and [Functional Programming in Lean](https://lean-lang.org/functional_programming_in_lean/)). The first lines of each sample name the page it comes from, and say what was changed if it was adapted. `swap/Swap.lean` keeps a deliberate error, so it is left out of the Lake build.
+
+#### Regenerating recordings
+
+The tapes are recorded with [VHS](https://github.com/charmbracelet/vhs). Each `<demo>/<scene>.tape` opens Helix (with `lean-prism serve` as language server, see `demos/.helix/`) and `lean-tui` side by side in tmux, then plays the keystrokes. The shared setup is in `open.tape` and the shared settings are in `common.tape`. Tapes trigger graph updates with `space h` (document highlight) instead of hover, so no popup covers the code. VHS records MP4, and `cargo xtask record-scene` encodes it to an animated WebP with ffmpeg, dropping duplicate frames (`mpdecimate`) so still moments cost nothing.
+
+```bash
+nix build .#recordings && cp -rL --no-preserve=mode result/* demos/
+```
+
+The copied `.webp` files are ignored by Git; they are only for looking at locally.
+
+Tapes jump to absolute line numbers with `12gg` (not `:12`, which flashes the command completion menu), so update them when you edit a sample.
+
+Each tape is its own derivation (`.#recording-semantic_tableau`, `.#recording-data_flow`, ...), so Nix records them in parallel and only re-records tapes whose inputs changed. To add a scene, add a `<scene>.tape` to a demo folder. To add a demo, add a folder with a Lean file and at least one tape, and list the Lean module in `demos/lakefile.toml`.
+
+On every push to `main` that touches the crate (`src/`, `build.rs`, `Cargo.*`, `flake.lock`, `nix/package.nix`, `nix/toolchains.nix`) or the demo sources, `.woodpecker/demo-recordings.yaml` does three things:
+- builds the recordings (and with them the Lean project),
+- pushes them to `wvhulle.cachix.org`,
+- force-pushes them as the single commit of the orphan `recordings` branch, titled `docs: regenerate screenshots [skip ci]`.
+
+Because unchanged recordings come from the cache, they keep the same bytes, so the published tree is unchanged and nothing is pushed. The workflow needs two Woodpecker secrets: `cachix_auth_token` (push access to the `wvhulle` cache) and `bot_token` (the `wvhulle-bot` access token).
+
+#### Capturing replay fixtures
+
+The snapshot tests in `src/` replay `<demo>/replay.jsonl`: the raw messages a Lean-Prism worker sent while someone moved the cursor through the sample. Cargo finds the folder through `LEAN_TUI_DEMOS_DIR`, which `.cargo/config.toml` sets. To capture a fixture again after changing a sample:
+
+```bash
+cd demos && hx prime/Prime.lean        # starts lean-prism serve through demos/.helix
+cargo xtask capture-replay demos/prime # in a second terminal; move the cursor in Helix, then Ctrl-C
+cargo insta review
+```
+
+`capture-replay` connects to the worker that serves a file of that demo and records every message. It rewrites the machine-specific project path in URIs to `file:///project/`.
+
+#### Lean projects
+
+- `demos/`: plain Lake project without dependencies; the recordings get Lean-Prism from the `lean-prism` flake input through `lean-prism serve`.
+- `demos/lean-dev/`: Lake project for co-developing against a sibling `../lean-prism` checkout (with Mathlib). It links to each demo folder.

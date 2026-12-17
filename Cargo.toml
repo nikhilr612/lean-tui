@@ -5,12 +5,17 @@ edition = "2021"
 keywords = ["lean4", "proof-assistant", "tui", "mathematics"]
 license = "MIT"
 name = "lean-tui"
-# Note: cargo-dist requires a GitHub URL for CI releases
-repository = "https://github.com/nikhilr612/lean-tui"
-version = "1.0.1"
-exclude =["screenshots"]
+repository = "https://codeberg.org/wvhulle/lean-tui"
+version = "1.2.0"
+exclude = ["demos", "docs", "src/**/snapshots"]
 
-[lints.clippy]
+[workspace]
+members = ["xtask"]
+
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
 absolute_paths = { level = "warn", priority = 2 }
 # TUI coordinate calculations involve safe numeric conversions
 cast_possible_truncation = { level = "allow", priority = 2 }
@@ -19,7 +24,7 @@ cast_sign_loss = { level = "allow", priority = 2 }
 excessive_nesting = { level = "warn", priority = 2 }
 # ViewMode variants have different sizes by design
 large_enum_variant = { level = "allow", priority = 2 }
-missing_errors_doc = { level = "allow", priority = -1 }
+missing_errors_doc = { level = "allow", priority = 2 }
 # Vec::is_empty/len aren't const on stable Rust
 missing_const_for_fn = { level = "allow", priority = 2 }
 nursery = "warn"
@@ -48,6 +53,7 @@ dirs = "6"
 
 # TUI
 crossterm = { version = "0.29", features = ["event-stream", "osc52"] }
+human-repr = "1.1.0"
 ratatui = "0.29"
 
 # Graph data structures
@@ -58,9 +64,6 @@ prettyplease = "0.2"
 serde_json = "1"
 syn = "2"
 typify = "0.4"
-ureq = "2"
 
-# The profile that 'dist' will build with
-[profile.dist]
-inherits = "release"
-lto = "thin"
+[dev-dependencies]
+insta = "1.49.0"
