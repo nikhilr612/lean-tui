@@ -5,7 +5,7 @@ edition = "2021"
 keywords = ["lean4", "proof-assistant", "tui", "mathematics"]
 license = "MIT"
 name = "lean-tui"
-repository = "https://codeberg.org/wvhulle/lean-tui"
+repository = "https://github.com/nikhilr612/lean-tui"
 version = "1.2.1"
 exclude = ["demos", "docs", "src/**/snapshots"]
 
